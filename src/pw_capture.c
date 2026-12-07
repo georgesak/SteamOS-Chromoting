@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <pipewire/pipewire.h>
+#include <spa/buffer/buffer.h>
 #include <spa/param/props.h>
 #include <spa/param/video/format-utils.h>
 #include <spa/pod/builder.h>
@@ -33,6 +34,7 @@ struct capture_ctx {
     struct spa_video_info format;
     bool has_format;
     bool was_streaming;
+    bool logged_first_frame;
     bool quit_requested;
     int error_code;
     const volatile uint8_t *stop_flag;
@@ -69,6 +71,9 @@ static void on_stream_state_changed(
 ) {
     struct capture_ctx *ctx = (struct capture_ctx *)data;
     if (state == PW_STREAM_STATE_STREAMING) {
+        if (!ctx->was_streaming) {
+            fprintf(stderr, "[pw_capture] stream state -> STREAMING\n");
+        }
         ctx->was_streaming = true;
     } else if (state == PW_STREAM_STATE_ERROR) {
         fprintf(stderr, "[pw_capture] stream error: %s\n", error ? error : "unknown");
@@ -103,6 +108,13 @@ static void on_stream_param_changed(
     }
 
     ctx->has_format = true;
+    fprintf(
+        stderr,
+        "[pw_capture] negotiated video format: %ux%u fmt=%u\n",
+        ctx->format.info.raw.size.width,
+        ctx->format.info.raw.size.height,
+        ctx->format.info.raw.format
+    );
 
     uint8_t params_buffer[512];
     struct spa_pod_builder b = SPA_POD_BUILDER_INIT(params_buffer, sizeof(params_buffer));
@@ -126,20 +138,46 @@ static void on_stream_param_changed(
     pw_stream_update_params(ctx->stream, buf_params, 1);
 }
 
+static bool is_valid_video_buffer(const struct pw_buffer *pb) {
+    if (!pb || !pb->buffer || pb->buffer->n_datas < 1) {
+        return false;
+    }
+    const struct spa_data *d = &pb->buffer->datas[0];
+    if (!d->chunk || d->chunk->size == 0) {
+        return false;
+    }
+    if ((d->chunk->flags & SPA_CHUNK_FLAG_CORRUPTED) != 0) {
+        return false;
+    }
+#ifdef SPA_CHUNK_FLAG_EMPTY
+    if ((d->chunk->flags & SPA_CHUNK_FLAG_EMPTY) != 0) {
+        return false;
+    }
+#endif
+    if (d->data == NULL && !(d->type == SPA_DATA_MemFd && d->fd >= 0)) {
+        return false;
+    }
+    return true;
+}
+
 static void on_stream_process(void *data) {
     struct capture_ctx *ctx = (struct capture_ctx *)data;
     struct pw_buffer *b = NULL;
 
-    /* Drain to latest available buffer so we never lag behind Gamescope/KWin */
+    /* Drain to latest valid video buffer, skipping cursor-only/corrupted chunks */
     while (true) {
         struct pw_buffer *next = pw_stream_dequeue_buffer(ctx->stream);
         if (!next) {
             break;
         }
-        if (b) {
-            pw_stream_queue_buffer(ctx->stream, b);
+        if (is_valid_video_buffer(next)) {
+            if (b) {
+                pw_stream_queue_buffer(ctx->stream, b);
+            }
+            b = next;
+        } else {
+            pw_stream_queue_buffer(ctx->stream, next);
         }
-        b = next;
     }
 
     if (!b) {
@@ -151,9 +189,23 @@ static void on_stream_process(void *data) {
         uint32_t width = ctx->format.info.raw.size.width;
         uint32_t height = ctx->format.info.raw.size.height;
         uint32_t spa_fmt = ctx->format.info.raw.format;
-        uint32_t stride = d->chunk->stride ? (uint32_t)d->chunk->stride : (width * 4);
+        uint32_t stride = d->chunk->stride > 0 ? (uint32_t)d->chunk->stride : (width * 4);
         uint32_t offset = d->chunk->offset;
         uint32_t size = d->chunk->size;
+
+        if (!ctx->logged_first_frame && width > 0 && height > 0) {
+            ctx->logged_first_frame = true;
+            fprintf(
+                stderr,
+                "[pw_capture] first valid video frame: %ux%u stride=%u size=%u fmt=%u type=%u\n",
+                width,
+                height,
+                stride,
+                size,
+                spa_fmt,
+                d->type
+            );
+        }
 
         if (width > 0 && height > 0 && size > 0) {
             if (d->data != NULL) {
