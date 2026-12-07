@@ -238,7 +238,8 @@ pub fn connect_x11_display(
     let sock_path = format!("/tmp/.X11-unix/X{disp_num}");
 
     if !probe_x11_socket_responsive(&sock_path, 250) {
-        warn!("X11 display {} ({}) did not respond within 250ms; skipping", display, sock_path);
+        let disp = display;
+        warn!("X11 display {disp} ({sock_path}) did not respond within 250ms; skipping");
         return None;
     }
 
