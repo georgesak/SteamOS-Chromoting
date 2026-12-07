@@ -8,8 +8,10 @@ SYSTEMD_USER_DIR="$HOME/.config/systemd/user"
 CONFIG_DIR="$HOME/.config/chrome-remote-desktop"
 SETTINGS_DIR="$HOME/.config/steamos-chromoting"
 APPLICATIONS_DIR="$HOME/.local/share/applications"
-APP_DESKTOP_FILE="$APPLICATIONS_DIR/steamos-chromoting.desktop"
-STEAMOS_CRD_VERSION="0.4.2"
+PORTAL_APP_ID="io.github.georgesak.SteamOSChromoting"
+APP_DESKTOP_FILE="$APPLICATIONS_DIR/${PORTAL_APP_ID}.desktop"
+LEGACY_APP_DESKTOP_FILE="$APPLICATIONS_DIR/steamos-chromoting.desktop"
+STEAMOS_CRD_VERSION="0.4.3"
 RELEASE_TARBALL_URL="https://github.com/georgesak/SteamOS-Chromoting/releases/latest/download/steamos-chromoting-linux-x86_64.tar.gz"
 
 usage() {
@@ -24,6 +26,7 @@ Commands:
                             --code="4/0A..."   OAuth code from https://remotedesktop.google.com/headless
                             --pin=123456       6+ digit PIN (optional; prompts interactively if omitted)
                             --name=<hostname>  Display name in Chrome Remote Desktop
+  authorize-desktop       Pre-authorize KDE Plasma 6.3+ Wayland unattended mirroring
   start                   Start SteamOS-Chromoting services
   stop                    Stop SteamOS-Chromoting services
   restart                 Restart SteamOS-Chromoting services
@@ -61,7 +64,79 @@ Keywords=chrome;remote;desktop;crd;chromoting;steamos;
 StartupNotify=false
 EOF
     chmod +x "$APP_DESKTOP_FILE"
+    rm -f "$LEGACY_APP_DESKTOP_FILE"
     refresh_desktop_menu
+}
+
+ensure_session_dbus_env() {
+    export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
+}
+
+authorize_kde_portal() {
+    ensure_session_dbus_env
+    local ok=0
+    if command -v flatpak >/dev/null 2>&1; then
+        if flatpak permission-set kde-authorized remote-desktop "$PORTAL_APP_ID" yes >/dev/null 2>&1; then
+            ok=1
+        fi
+    fi
+    if [[ "$ok" -eq 0 ]] && command -v gdbus >/dev/null 2>&1; then
+        if gdbus call --session \
+            --dest org.freedesktop.impl.portal.PermissionStore \
+            --object-path /org/freedesktop/impl/portal/PermissionStore \
+            --method org.freedesktop.impl.portal.PermissionStore.SetPermission \
+            "kde-authorized" true "remote-desktop" "$PORTAL_APP_ID" "['yes']" >/dev/null 2>&1; then
+            ok=1
+        fi
+    fi
+
+    if [[ "$ok" -eq 1 ]]; then
+        echo "[steamos-crd] Pre-authorized KDE Plasma 6.3+ Wayland remote desktop portal ($PORTAL_APP_ID)."
+    else
+        echo "[steamos-crd] Warning: Could not pre-authorize KDE Wayland portal via PermissionStore (run 'steamos-crd authorize-desktop' inside a Desktop session if needed)." >&2
+    fi
+}
+
+revoke_kde_portal() {
+    ensure_session_dbus_env
+    if command -v flatpak >/dev/null 2>&1; then
+        flatpak permission-remove kde-authorized remote-desktop "$PORTAL_APP_ID" >/dev/null 2>&1 || true
+    elif command -v gdbus >/dev/null 2>&1; then
+        gdbus call --session \
+            --dest org.freedesktop.impl.portal.PermissionStore \
+            --object-path /org/freedesktop/impl/portal/PermissionStore \
+            --method org.freedesktop.impl.portal.PermissionStore.DeletePermission \
+            "kde-authorized" "remote-desktop" "$PORTAL_APP_ID" >/dev/null 2>&1 || true
+    fi
+}
+
+is_kde_portal_authorized() {
+    ensure_session_dbus_env
+    if command -v flatpak >/dev/null 2>&1; then
+        local out=""
+        out="$(flatpak permission-show "$PORTAL_APP_ID" 2>/dev/null || true)"
+        if printf '%s\n' "$out" | grep -Eq 'kde-authorized[[:space:]]+remote-desktop[[:space:]]+.*yes'; then
+            return 0
+        fi
+    fi
+    if command -v gdbus >/dev/null 2>&1; then
+        local lookup=""
+        lookup="$(gdbus call --session \
+            --dest org.freedesktop.impl.portal.PermissionStore \
+            --object-path /org/freedesktop/impl/portal/PermissionStore \
+            --method org.freedesktop.impl.portal.PermissionStore.Lookup \
+            "kde-authorized" "remote-desktop" 2>/dev/null || true)"
+        if [[ "$lookup" == *"'$PORTAL_APP_ID': ['yes']"* ]] || [[ "$lookup" == *"\"$PORTAL_APP_ID\": ['yes']"* ]]; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+cmd_authorize_desktop() {
+    install_desktop_entry
+    authorize_kde_portal
 }
 
 cmd_install() {
@@ -96,6 +171,7 @@ cmd_install() {
     fi
 
     install_desktop_entry
+    authorize_kde_portal
 
     "$INSTALL_DIR/runtime/fetch-crd.sh"
 
@@ -225,6 +301,8 @@ cmd_setup() {
     # Enable systemd user linger (rootless via polkit) so Xvfb & CRD survive Gaming <-> Desktop switches
     loginctl enable-linger "$USER" 2>/dev/null || true
 
+    authorize_kde_portal
+
     systemctl --user daemon-reload
     systemctl --user enable --now steamos-crd.target
     systemctl --user restart steamos-crd-xvfb.service steamos-crd-audio.service steamos-crd-host.service
@@ -263,6 +341,11 @@ cmd_status() {
     fi
     echo "Bridge Bin  : $( [[ -x "$INSTALL_DIR/bin/steamos-crd-bridge" ]] && echo "installed" || echo "not built yet" )"
     echo "uinput ACL  : $( [[ -w /dev/uinput ]] && echo "writable (OK)" || echo "NOT writable" )"
+    if is_kde_portal_authorized; then
+        echo "KDE Portal  : pre-authorized (zero-prompt Wayland)"
+    else
+        echo "KDE Portal  : not pre-authorized (run 'steamos-crd authorize-desktop')"
+    fi
     echo ""
     systemctl --user status --no-pager \
         steamos-crd-xvfb.service \
@@ -292,7 +375,8 @@ cmd_uninstall() {
     systemctl --user disable --now steamos-crd.target steamos-crd-xvfb.service steamos-crd-audio.service steamos-crd-bridge.service steamos-crd-host.service 2>/dev/null || true
     rm -rf "$SYSTEMD_USER_DIR"/steamos-crd*
     systemctl --user daemon-reload
-    rm -f "$APP_DESKTOP_FILE"
+    rm -f "$APP_DESKTOP_FILE" "$LEGACY_APP_DESKTOP_FILE"
+    revoke_kde_portal
     refresh_desktop_menu
     rm -rf "$INSTALL_DIR" "$HOME/bin/steamos-crd"
     [[ -w "$HOME/.local/bin" ]] && rm -f "$HOME/.local/bin/steamos-crd" || true
@@ -328,7 +412,8 @@ case "$COMMAND" in
             exec "$REPO_ROOT/runtime/gui-wizard.sh" "${1:-manage}"
         fi
         ;;
-    setup)       cmd_setup "$@" ;;
+    setup)             cmd_setup "$@" ;;
+    authorize-desktop) cmd_authorize_desktop "$@" ;;
     self-update|update)
         cmd_self_update "$@"
         ;;

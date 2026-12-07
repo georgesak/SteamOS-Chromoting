@@ -8,9 +8,12 @@
 - `steamos-crd-bridge` automatically sets `GAMESCOPE_COMPOSITE_FORCE=1` on `:0` whenever a remote client connects so Gamescope merges overlay planes into the PipeWire capture stream.
 - Use `Ctrl + Alt + S` for the **STEAM** button and `Ctrl + Alt + Q` for the **Quick Access Menu (`...`)**.
 
-## 3. First-Time Connection in Desktop Mode (Wayland)
-- If your SteamOS Desktop Mode uses **KDE Plasma X11** (`plasmax11.desktop`, the default `"Switch to Desktop"` target), capture works immediately with zero prompts.
-- If you switch Desktop Mode to **KDE Plasma Wayland** (`plasma.desktop`), KDE's `xdg-desktop-portal-kde` displays a one-time *"Share your screen"* approval dialog on the local screen. Check **"Allow restoring on future sessions"** — `steamos-crd-bridge` caches the `restore_token` in `~/.config/steamos-chromoting/portal_token` so future sessions connect unattended.
+## 3. Unattended Mirroring in Desktop Mode (Wayland)
+- If your SteamOS Desktop Mode uses **KDE Plasma X11** (`plasmax11.desktop`), capture works immediately with zero prompts via `XShm`.
+- On **KDE Plasma 6.3+ Wayland**, `steamos-crd install` and `steamos-crd setup` install `~/.local/share/applications/io.github.georgesak.SteamOSChromoting.desktop` and pre-authorize `io.github.georgesak.SteamOSChromoting` in KDE's `kde-authorized` / `remote-desktop` permission store. `steamos-crd-bridge` registers that `app_id` via `org.freedesktop.host.portal.Registry` and opens a combined `RemoteDesktop` + `ScreenCast` portal session, so Desktop Mode mirroring starts with **zero prompts** even on first connect.
+- **If KDE still prompts**: run `steamos-crd authorize-desktop` (or check `steamos-crd status`) inside your user session, then reconnect.
+- **To revoke pre-authorization**: run `flatpak permission-remove kde-authorized remote-desktop io.github.georgesak.SteamOSChromoting` (or manage it under KDE System Settings → Application Permissions on Plasma 6.5+).
+- **Older Plasma (< 6.3) or `xdg-desktop-portal < 1.20` fallback**: KDE's `xdg-desktop-portal-kde` displays a one-time *"Share your screen"* approval dialog on the local screen. Check **"Allow restoring on future sessions"** — `steamos-crd-bridge` caches the `restore_token` in `~/.config/steamos-chromoting/rd_portal_token` (or `portal_token` for standalone `ScreenCast`) so future sessions connect unattended.
 
 ## 4. Surviving SteamOS Updates
 - All binaries, Bubblewrap sysroot files, credentials, and `systemd --user` units reside inside `/home/deck` (`~/.local/share/steamos-chromoting`, `~/.config/chrome-remote-desktop`, and `~/.config/systemd/user`), so SteamOS A/B root partition updates leave the entire installation intact.

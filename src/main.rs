@@ -31,7 +31,11 @@ enum ActiveCapture {
     None,
     GamingPipeWire(PipeWireCaptureHandle),
     DesktopX11(X11CaptureHandle),
-    DesktopWaylandPending(JoinHandle<Result<PortalScreenCastSession>>),
+    DesktopWaylandPending {
+        handle: JoinHandle<Result<PortalScreenCastSession>>,
+        started_at: Instant,
+        prompt_shown: bool,
+    },
     DesktopWayland {
         _portal: PortalScreenCastSession,
         pw: PipeWireCaptureHandle,
@@ -44,7 +48,7 @@ impl ActiveCapture {
             ActiveCapture::None => false,
             ActiveCapture::GamingPipeWire(h) => !h.is_finished(),
             ActiveCapture::DesktopX11(h) => !h.is_finished(),
-            ActiveCapture::DesktopWaylandPending(_) => true,
+            ActiveCapture::DesktopWaylandPending { .. } => true,
             ActiveCapture::DesktopWayland { pw, .. } => !pw.is_finished(),
         }
     }
@@ -158,15 +162,19 @@ fn start_capture_for_mode(
         SessionMode::DesktopWayland { dbus_addr } => {
             set_gamescope_composite_force(false);
             let _ = presenter.present_splash(
-                "KDE WAYLAND PORTAL APPROVAL NEEDED",
-                "CLICK SHARE ON SCREEN OR USE DESKTOP X11",
+                "STEAMOS CHROMOTING",
+                "CONNECTING TO DESKTOP WAYLAND...",
             );
             let dbus_owned = dbus_addr.clone();
             let handle = thread::Builder::new()
                 .name("portal-negotiate".to_string())
                 .spawn(move || PortalScreenCastSession::negotiate(dbus_owned.as_deref()))
                 .expect("spawn portal-negotiate thread");
-            ActiveCapture::DesktopWaylandPending(handle)
+            ActiveCapture::DesktopWaylandPending {
+                handle,
+                started_at: Instant::now(),
+                prompt_shown: false,
+            }
         }
         SessionMode::Transitioning => {
             set_gamescope_composite_force(false);
@@ -277,40 +285,55 @@ fn main() -> Result<()> {
             let active_mode = current_mode.as_ref().unwrap();
 
             // Check if an async Wayland portal negotiation finished
-            if let ActiveCapture::DesktopWaylandPending(ref h) = capture {
-                if h.is_finished() {
-                    let prev = std::mem::replace(&mut capture, ActiveCapture::None);
-                    if let ActiveCapture::DesktopWaylandPending(join_h) = prev {
-                        match join_h.join() {
-                            Ok(Ok(portal)) => {
-                                let node_id = portal.node_id;
-                                let dup_fd = unsafe {
-                                    libc::fcntl(portal.pipewire_fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0)
+            let mut wayland_finished = false;
+            if let ActiveCapture::DesktopWaylandPending {
+                ref handle,
+                started_at,
+                ref mut prompt_shown,
+            } = capture
+            {
+                if handle.is_finished() {
+                    wayland_finished = true;
+                } else if !*prompt_shown && now.duration_since(started_at) >= Duration::from_secs(2) {
+                    *prompt_shown = true;
+                    let _ = presenter.present_splash(
+                        "KDE WAYLAND PORTAL APPROVAL NEEDED",
+                        "APPROVE ON DECK OR RUN STEAMOS-CRD AUTHORIZE-DESKTOP",
+                    );
+                }
+            }
+            if wayland_finished {
+                let prev = std::mem::replace(&mut capture, ActiveCapture::None);
+                if let ActiveCapture::DesktopWaylandPending { handle: join_h, .. } = prev {
+                    match join_h.join() {
+                        Ok(Ok(portal)) => {
+                            let node_id = portal.node_id;
+                            let dup_fd = unsafe {
+                                libc::fcntl(portal.pipewire_fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0)
+                            };
+                            if dup_fd >= 0 {
+                                let owned_dup = unsafe { std::os::fd::OwnedFd::from_raw_fd(dup_fd) };
+                                let pw = PipeWireCaptureHandle::spawn_portal_node(
+                                    owned_dup,
+                                    node_id,
+                                    settings.max_fps,
+                                    Arc::clone(&frame_slot),
+                                );
+                                capture = ActiveCapture::DesktopWayland {
+                                    _portal: portal,
+                                    pw,
                                 };
-                                if dup_fd >= 0 {
-                                    let owned_dup = unsafe { std::os::fd::OwnedFd::from_raw_fd(dup_fd) };
-                                    let pw = PipeWireCaptureHandle::spawn_portal_node(
-                                        owned_dup,
-                                        node_id,
-                                        settings.max_fps,
-                                        Arc::clone(&frame_slot),
-                                    );
-                                    capture = ActiveCapture::DesktopWayland {
-                                        _portal: portal,
-                                        pw,
-                                    };
-                                } else {
-                                    error!("Failed to dup portal PipeWire fd");
-                                }
+                            } else {
+                                error!("Failed to dup portal PipeWire fd");
                             }
-                            Ok(Err(e)) => {
-                                warn!("Desktop Wayland portal ScreenCast unavailable yet: {e:#}");
-                                last_capture_retry = now;
-                            }
-                            Err(_) => {
-                                error!("Desktop Wayland portal negotiation thread panicked");
-                                last_capture_retry = now;
-                            }
+                        }
+                        Ok(Err(e)) => {
+                            warn!("Desktop Wayland portal ScreenCast unavailable yet: {e:#}");
+                            last_capture_retry = now;
+                        }
+                        Err(_) => {
+                            error!("Desktop Wayland portal negotiation thread panicked");
+                            last_capture_retry = now;
                         }
                     }
                 }

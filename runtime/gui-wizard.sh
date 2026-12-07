@@ -437,7 +437,7 @@ Make sure you:
             if [[ "${XDG_SESSION_TYPE:-}" == "wayland" ]]; then
                 wayland_note="
 
-Note (Wayland Desktop Mode): If KDE shows a Screen Sharing dialog, select your screen, check \"Allow restoring on future sessions\", and click Share."
+Note (Wayland Desktop Mode): KDE Plasma 6.3+ is pre-authorized automatically for unattended mirroring (no screen-sharing prompt). On older Plasma versions, select your screen, check \"Allow restoring on future sessions\", and click Share once."
             fi
             ui_info "SteamOS Chromoting — Ready!" "Success! \"$host_name\" is registered and running.
 
