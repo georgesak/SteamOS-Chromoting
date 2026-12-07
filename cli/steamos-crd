@@ -9,7 +9,7 @@ CONFIG_DIR="$HOME/.config/chrome-remote-desktop"
 SETTINGS_DIR="$HOME/.config/steamos-chromoting"
 APPLICATIONS_DIR="$HOME/.local/share/applications"
 APP_DESKTOP_FILE="$APPLICATIONS_DIR/steamos-chromoting.desktop"
-STEAMOS_CRD_VERSION="0.4.1"
+STEAMOS_CRD_VERSION="0.4.2"
 RELEASE_TARBALL_URL="https://github.com/georgesak/SteamOS-Chromoting/releases/latest/download/steamos-chromoting-linux-x86_64.tar.gz"
 
 usage() {

@@ -207,7 +207,7 @@ impl XvfbPresenter {
         &mut self,
         uinput: &mut UinputInjector,
         mut clipboard: Option<&mut ClipboardBridge>,
-        in_gaming_mode: bool,
+        gaming_chords_enabled: bool,
     ) -> Result<bool> {
         let mut had_input = false;
 
@@ -240,11 +240,11 @@ impl XvfbPresenter {
                             clip.sync_before_paste();
                         }
                     }
-                    uinput.handle_x11_key(k.detail, u16::from(k.state), true, in_gaming_mode);
+                    uinput.handle_x11_key(k.detail, u16::from(k.state), true, gaming_chords_enabled);
                 }
                 Event::KeyRelease(k) => {
                     had_input = true;
-                    uinput.handle_x11_key(k.detail, u16::from(k.state), false, in_gaming_mode);
+                    uinput.handle_x11_key(k.detail, u16::from(k.state), false, gaming_chords_enabled);
                 }
                 Event::FocusOut(_) => {
                     let _ = self.conn.set_input_focus(

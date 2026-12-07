@@ -262,6 +262,7 @@ fn main() -> Result<()> {
                 );
                 capture = ActiveCapture::None;
                 let _ = presenter.present_splash("STEAMOS CHROMOTING", detected_mode.label());
+                uinput.set_output_size(None);
                 current_mode = Some(detected_mode);
             }
 
@@ -271,6 +272,7 @@ fn main() -> Result<()> {
             if let Some(ref mut clip) = clipboard {
                 clip.maintenance(current_mode.as_ref());
             }
+            uinput.maintenance(current_mode.as_ref(), &xvfb_display);
 
             let active_mode = current_mode.as_ref().unwrap();
 
@@ -351,6 +353,7 @@ fn main() -> Result<()> {
             last_blit_at = now;
             let mut blit_res = Ok(());
             frame_slot.with_latest(|fb| {
+                uinput.set_output_size(Some((fb.width, fb.height)));
                 blit_res = presenter.present_frame(fb);
             });
             blit_res?;
