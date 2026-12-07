@@ -208,14 +208,13 @@ fn main() -> Result<()> {
     );
 
     let mut presenter = XvfbPresenter::connect(&xvfb_display)?;
+    presenter.present_splash("STEAMOS CHROMOTING", "READY - WAITING FOR SESSION")?;
     let mut uinput = UinputInjector::new()?;
     let mut clipboard = if settings.clipboard_sync {
         ClipboardBridge::new(&xvfb_display)
     } else {
         None
     };
-
-    presenter.present_splash("STEAMOS CHROMOTING", "READY - WAITING FOR SESSION")?;
 
     let frame_slot = LatestFrameSlot::new();
     let active_client_flag = Arc::new(AtomicBool::new(false));

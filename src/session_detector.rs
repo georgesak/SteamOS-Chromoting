@@ -1,11 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
-use tracing::debug;
+use tracing::{debug, warn};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode};
 use x11rb::rust_connection::{DefaultStream, RustConnection};
@@ -199,6 +202,29 @@ fn parse_xauth_cookies(path: &Path, disp_num: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
     exact
 }
 
+/// Performs a bounded non-blocking X11 handshake probe so lazy/on-demand Xwayland sockets
+/// (such as KWin Wayland's `:0` when no X11 client is active) never hang `RustConnection::connect`.
+fn probe_x11_socket_responsive(sock_path: &str, timeout_ms: i32) -> bool {
+    let Ok(mut unix) = UnixStream::connect(sock_path) else {
+        return false;
+    };
+    if unix.set_nonblocking(true).is_err() {
+        return false;
+    }
+    // Minimal 12-byte little-endian X11.0 setup request (no auth payload)
+    let setup_req: [u8; 12] = [b'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    if unix.write_all(&setup_req).is_err() {
+        return false;
+    }
+    let mut pfd = libc::pollfd {
+        fd: unix.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+    rc > 0 && (pfd.revents & libc::POLLIN) != 0
+}
+
 /// Connects to an X11 display without mutating process-global `$XAUTHORITY`, automatically
 /// authenticating with SDDM / KWin Xwayland cookies when required and falling back to unauthenticated
 /// connections for Gamescope and Xvfb.
@@ -210,6 +236,11 @@ pub fn connect_x11_display(
     let (disp_num, screen_str) = trimmed.split_once('.').unwrap_or((trimmed, "0"));
     let screen_num: usize = screen_str.parse().unwrap_or(0);
     let sock_path = format!("/tmp/.X11-unix/X{disp_num}");
+
+    if !probe_x11_socket_responsive(&sock_path, 250) {
+        warn!("X11 display {display} ({sock_path}) did not respond within 250ms; skipping");
+        return None;
+    }
 
     let my_uid = unsafe { libc::getuid() };
     let candidate_files = discover_xauth_candidates(my_uid, disp_num, explicit_xauth);
@@ -246,7 +277,7 @@ pub fn connect_x11_display(
         }
     }
 
-    RustConnection::connect(Some(display)).ok()
+    None
 }
 
 /// Discovers all active X11 display sockets in `/tmp/.X11-unix` other than our persistent Xvfb
@@ -428,10 +459,44 @@ fn collect_udp_socket_inodes() -> HashSet<u64> {
     set
 }
 
+static GAMESCOPE_COMPOSITE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn is_gamescope_running(my_uid: u32) -> bool {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let Some(pid_str) = fname.to_str() else { continue };
+        if pid_str.parse::<u32>().is_err() {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(comm) = fs::read_to_string(path.join("comm")) else {
+            continue;
+        };
+        if !comm.trim().starts_with("gamescope") {
+            continue;
+        }
+        if proc_real_uid(&path) == Some(my_uid) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Toggles `GAMESCOPE_COMPOSITE_FORCE` on `:0` so Steam Overlay and Quick Access Menu (`...`)
 /// are merged into Gamescope's PipeWire stream while a remote client is connected, and restores
 /// hardware plane bypass (`0`) when disconnected.
 pub fn set_gamescope_composite_force(enable: bool) {
+    if !enable && !GAMESCOPE_COMPOSITE_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
+    let my_uid = unsafe { libc::getuid() };
+    if !is_gamescope_running(my_uid) {
+        GAMESCOPE_COMPOSITE_ACTIVE.store(false, Ordering::Relaxed);
+        return;
+    }
     let Some((conn, screen_num)) = connect_x11_display(":0", None) else {
         return;
     };
@@ -443,12 +508,17 @@ pub fn set_gamescope_composite_force(enable: bool) {
         return;
     };
     let val: u32 = if enable { 1 } else { 0 };
-    let _ = conn.change_property32(
-        PropMode::REPLACE,
-        root,
-        atom_reply.atom,
-        AtomEnum::CARDINAL,
-        &[val],
-    );
-    let _ = conn.sync();
+    if conn
+        .change_property32(
+            PropMode::REPLACE,
+            root,
+            atom_reply.atom,
+            AtomEnum::CARDINAL,
+            &[val],
+        )
+        .is_ok()
+    {
+        let _ = conn.sync();
+        GAMESCOPE_COMPOSITE_ACTIVE.store(enable, Ordering::Relaxed);
+    }
 }

@@ -750,7 +750,6 @@ impl ClipboardBridge {
             klipper,
             shared_text: String::new(),
         };
-        bridge.refresh_session_endpoints(None);
         if bridge.xvfb.has_foreign_owner() {
             bridge.pull_from_xvfb(false);
         }
@@ -907,17 +906,25 @@ impl ClipboardBridge {
     }
 
     fn refresh_session_endpoints(&mut self, mode: Option<&SessionMode>) {
-        let explicit_xauth = match mode {
-            Some(SessionMode::DesktopX11 { xauthority, .. }) => xauthority.as_deref(),
-            _ => None,
-        };
-
-        let mut candidates = discover_session_x11_displays(&self.xvfb_display);
-        if let Some(SessionMode::DesktopX11 { display, .. }) = mode {
-            if !candidates.contains(display) && display != &self.xvfb_display {
-                candidates.push(display.clone());
+        let (explicit_xauth, candidates) = match mode {
+            Some(SessionMode::GamingMode) => {
+                (None, discover_session_x11_displays(&self.xvfb_display))
             }
-        }
+            Some(SessionMode::DesktopX11 {
+                display,
+                xauthority,
+            }) => {
+                let mut list = Vec::new();
+                if display != &self.xvfb_display {
+                    list.push(display.clone());
+                }
+                (xauthority.as_deref(), list)
+            }
+            None | Some(SessionMode::DesktopWayland { .. }) | Some(SessionMode::Transitioning) => {
+                self.sessions.clear();
+                return;
+            }
+        };
 
         for disp in candidates {
             if self.sessions.contains_key(&disp) {
