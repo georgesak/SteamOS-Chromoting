@@ -353,8 +353,9 @@ pub fn detect_active_session() -> SessionMode {
     SessionMode::Transitioning
 }
 
-/// Checks whether a remote Chrome Remote Desktop client is currently connected to `chrome-remote-desktop-host`
-/// (or returns `true` if the host daemon isn't running yet so standalone diagnostics still stream).
+/// Checks whether a remote Chrome Remote Desktop client is currently connected to `chrome-remote-desktop-host`.
+/// Standalone diagnostics can force active capture via `STEAMOS_CRD_ALWAYS_ACTIVE=1` or
+/// `/run/user/<uid>/steamos-crd/force_active`, while an unregistered or stopped host stays idle.
 pub fn is_crd_client_connected() -> bool {
     if std::env::var("STEAMOS_CRD_ALWAYS_ACTIVE").ok().as_deref() == Some("1") {
         return true;
@@ -366,11 +367,10 @@ pub fn is_crd_client_connected() -> bool {
     }
 
     let Ok(entries) = fs::read_dir("/proc") else {
-        return true;
+        return false;
     };
 
     let udp_inodes = collect_udp_socket_inodes();
-    let mut found_host_proc = false;
 
     for entry in entries.flatten() {
         let fname = entry.file_name();
@@ -387,7 +387,6 @@ pub fn is_crd_client_connected() -> bool {
         if proc_real_uid(&path) != Some(my_uid) {
             continue;
         }
-        found_host_proc = true;
 
         let fd_dir = path.join("fd");
         if let Ok(fds) = fs::read_dir(fd_dir) {
@@ -408,7 +407,7 @@ pub fn is_crd_client_connected() -> bool {
         }
     }
 
-    !found_host_proc
+    false
 }
 
 fn collect_udp_socket_inodes() -> HashSet<u64> {

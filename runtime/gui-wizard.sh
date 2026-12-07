@@ -22,6 +22,10 @@ detect_ui_backend() {
 
 UI_BACKEND="$(detect_ui_backend)"
 
+has_tty() {
+    (: </dev/tty) 2>/dev/null
+}
+
 ui_info() {
     local title="$1"
     local msg="$2"
@@ -69,10 +73,12 @@ ui_yesno() {
         *)
             local ans=""
             printf '\n=== %s ===\n%s\n' "$title" "$msg"
-            if [[ -r /dev/tty ]]; then
+            if has_tty; then
                 read -r -p "[$yes_label / $no_label] (y/N): " ans </dev/tty || return 1
-            else
+            elif [[ -t 0 ]]; then
                 read -r -p "[$yes_label / $no_label] (y/N): " ans || return 1
+            else
+                return 1
             fi
             [[ "$ans" =~ ^[Yy] ]]
             ;;
@@ -94,17 +100,21 @@ ui_input() {
             local val=""
             printf '\n=== %s ===\n%s\n' "$title" "$prompt" >&2
             if [[ -n "$default_val" ]]; then
-                if [[ -r /dev/tty ]]; then
+                if has_tty; then
                     read -r -p "[$default_val]: " val </dev/tty || return 1
-                else
+                elif [[ -t 0 ]]; then
                     read -r -p "[$default_val]: " val || return 1
+                else
+                    return 1
                 fi
                 printf '%s' "${val:-$default_val}"
             else
-                if [[ -r /dev/tty ]]; then
+                if has_tty; then
                     read -r -p "> " val </dev/tty || return 1
-                else
+                elif [[ -t 0 ]]; then
                     read -r -p "> " val || return 1
+                else
+                    return 1
                 fi
                 printf '%s' "$val"
             fi
@@ -125,10 +135,12 @@ ui_pin() {
         *)
             local pin=""
             printf '\n=== %s ===\n' "$title" >&2
-            if [[ -r /dev/tty ]]; then
+            if has_tty; then
                 read -r -s -p "$prompt: " pin </dev/tty || return 1
-            else
+            elif [[ -t 0 ]]; then
                 read -r -s -p "$prompt: " pin || return 1
+            else
+                return 1
             fi
             printf '\n' >&2
             printf '%s' "$pin"
@@ -165,10 +177,12 @@ ui_menu() {
             done
             printf '  q) Quit\n' >&2
             local choice=""
-            if [[ -r /dev/tty ]]; then
+            if has_tty; then
                 read -r -p "Select option: " choice </dev/tty || return 1
-            else
+            elif [[ -t 0 ]]; then
                 read -r -p "Select option: " choice || return 1
+            else
+                return 1
             fi
             if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#tags[@]} )); then
                 printf '%s' "${tags[$((choice - 1))]}"
@@ -217,9 +231,9 @@ parse_auth_code() {
     local raw="$1"
     raw="${raw//$'\r'/ }"
     raw="${raw//$'\n'/ }"
-    local re_dq='--code="([^"]+)"'
-    local re_sq="--code='([^']+)'"
-    local re_uq='--code=([^[:space:]"'\'']+)'
+    local re_dq='--code=+"([^"]+)"'
+    local re_sq="--code=+'([^']+)'"
+    local re_uq='--code=+([^[:space:]"'\'']+)'
     if [[ "$raw" =~ $re_dq ]]; then
         printf '%s' "${BASH_REMATCH[1]}"
         return 0
@@ -243,9 +257,9 @@ parse_redirect_url() {
     local raw="$1"
     raw="${raw//$'\r'/ }"
     raw="${raw//$'\n'/ }"
-    local re_dq='--redirect-url="([^"]+)"'
-    local re_sq="--redirect-url='([^']+)'"
-    local re_uq='--redirect-url=([^[:space:]"'\'']+)'
+    local re_dq='--redirect-url=+"([^"]+)"'
+    local re_sq="--redirect-url=+'([^']+)'"
+    local re_uq='--redirect-url=+([^[:space:]"'\'']+)'
     if [[ "$raw" =~ $re_dq ]]; then
         printf '%s' "${BASH_REMATCH[1]}"
     elif [[ "$raw" =~ $re_sq ]]; then
@@ -257,10 +271,50 @@ parse_redirect_url() {
     fi
 }
 
+print_tty_skip_info() {
+    local path_hint=""
+    if ! command -v steamos-crd >/dev/null 2>&1; then
+        path_hint="
+(If 'steamos-crd' is not in PATH in this shell yet, run 'source ~/.bashrc' or use:
+  $STEAMOS_CRD_BIN setup --code=\"<AUTH_CODE>\" --pin=\"<6_DIGIT_PIN>\")"
+    fi
+    ui_info "SteamOS Chromoting" "Setup skipped for now.
+
+To finish linking your Google account later:
+  1. Visit $HEADLESS_URL and copy the \"Debian Linux\" command
+  2. Run:
+     steamos-crd setup --code=\"<AUTH_CODE>\" --pin=\"<6_DIGIT_PIN>\"
+     (or run 'steamos-crd gui' / open \"SteamOS Chromoting\" in Desktop Mode)${path_hint}"
+}
+
 run_setup_wizard() {
+    if [[ "$UI_BACKEND" == "tty" ]] && ! has_tty && [[ ! -t 0 ]]; then
+        printf '\n=== SteamOS Chromoting — Manual Setup Required ===\n'
+        printf 'Runtime installed! No interactive terminal was detected to prompt for your Google authorization code.\n\n'
+        printf 'To finish setup:\n'
+        printf '  1. Open %s in a browser on any device\n' "$HEADLESS_URL"
+        printf '  2. Sign in and click Begin -> Next -> Authorize\n'
+        printf '  3. Copy the "Debian Linux" command and run:\n'
+        if command -v steamos-crd >/dev/null 2>&1; then
+            printf '     steamos-crd setup --code="<AUTH_CODE>" --pin="<6_DIGIT_PIN>"\n\n'
+        else
+            printf '     source ~/.bashrc\n'
+            printf '     %s setup --code="<AUTH_CODE>" --pin="<6_DIGIT_PIN>"\n\n' "$STEAMOS_CRD_BIN"
+        fi
+        return 0
+    fi
+
     while true; do
-        local intro_msg
-        intro_msg="Link your Google account to enable Chrome Remote Desktop:
+        if [[ "$UI_BACKEND" == "tty" ]]; then
+            printf '\n=== SteamOS Chromoting — Google Account Setup ===\n'
+            printf '1. On any device with a browser, open:\n'
+            printf '   %s\n' "$HEADLESS_URL"
+            printf '2. Sign in and click Begin -> Next -> Authorize.\n'
+            printf '3. Copy the "Debian Linux" command (or --code value) and paste it below.\n'
+            printf '   (Leave blank and press Enter to skip setup for now.)\n'
+        else
+            local intro_msg
+            intro_msg="Link your Google account to enable Chrome Remote Desktop:
 
 1. Click \"Open Browser\" to launch:
    $HEADLESS_URL
@@ -269,14 +323,15 @@ run_setup_wizard() {
 
 Open your web browser now?"
 
-        if ui_yesno "SteamOS Chromoting — Setup" "$intro_msg" "Open Browser" "Skip for Later"; then
-            open_url "$HEADLESS_URL"
-        else
-            ui_info "SteamOS Chromoting" "Setup skipped for now.
+            if ui_yesno "SteamOS Chromoting — Setup" "$intro_msg" "Open Browser" "Skip for Later"; then
+                open_url "$HEADLESS_URL"
+            else
+                ui_info "SteamOS Chromoting" "Setup skipped for now.
 
 You can finish linking your Google account anytime by opening \"SteamOS Chromoting\" from the KDE Application Menu, or by running:
   steamos-crd gui"
-            return 0
+                return 0
+            fi
         fi
 
         local code=""
@@ -284,10 +339,23 @@ You can finish linking your Google account anytime by opening \"SteamOS Chromoti
         while true; do
             local raw_input=""
             if ! raw_input="$(ui_input "SteamOS Chromoting — Authorization" "After clicking Authorize in your browser, paste the copied \"Debian Linux\" command (or --code) below:")"; then
+                if [[ "$UI_BACKEND" == "tty" ]]; then
+                    print_tty_skip_info
+                    return 0
+                fi
                 if ui_yesno "SteamOS Chromoting" "Cancel Google account registration for now?" "Skip Setup" "Go Back"; then
                     return 0
                 fi
                 continue
+            fi
+
+            if [[ "$UI_BACKEND" == "tty" ]]; then
+                local trimmed_input
+                trimmed_input="$(printf '%s' "$raw_input" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+                if [[ -z "$trimmed_input" ]]; then
+                    print_tty_skip_info
+                    return 0
+                fi
             fi
 
             if code="$(parse_auth_code "$raw_input")"; then

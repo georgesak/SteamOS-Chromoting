@@ -29,6 +29,14 @@ trap cleanup EXIT
 
 echo "=== SteamOS-Chromoting Installer ==="
 
+if [[ "$(id -u)" -eq 0 ]]; then
+    echo "ERROR: Do not run the SteamOS-Chromoting installer as root or with sudo." >&2
+    echo "SteamOS-Chromoting installs rootless under your normal user (e.g., 'deck')." >&2
+    echo "Re-run without sudo:" >&2
+    echo "  curl -fsSL https://github.com/georgesak/SteamOS-Chromoting/releases/latest/download/install.sh | bash" >&2
+    exit 1
+fi
+
 # If executed from a local release folder or built repo, install directly from local files
 if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
